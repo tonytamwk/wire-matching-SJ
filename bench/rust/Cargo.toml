@@ -1,0 +1,16 @@
+[package]
+name = "wire-matching-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wire-matching = { path = "../../../wire/wire-matching" }
+wire-exchange = { path = "../../../wire/wire-exchange" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[workspace]
