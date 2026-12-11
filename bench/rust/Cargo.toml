@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-wire-matching = { path = "../../../wire/wire-matching" }
-wire-exchange = { path = "../../../wire/wire-exchange" }
+wire-matching = { git = "https://github.com/tonytamwk/wire", rev = "abd2bf275ed58d4b8059dff2fea9747d16a919a5" }
+wire-exchange = { git = "https://github.com/tonytamwk/wire", rev = "abd2bf275ed58d4b8059dff2fea9747d16a919a5" }
 
 [profile.release]
 opt-level = 3

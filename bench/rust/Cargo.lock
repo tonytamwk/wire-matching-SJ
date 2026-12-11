@@ -23,6 +23,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "wire-core"
 version = "0.1.0"
+source = "git+https://github.com/tonytamwk/wire?rev=abd2bf275ed58d4b8059dff2fea9747d16a919a5#abd2bf275ed58d4b8059dff2fea9747d16a919a5"
 dependencies = [
  "bitflags",
 ]
@@ -30,6 +31,7 @@ dependencies = [
 [[package]]
 name = "wire-disruptor"
 version = "0.1.0"
+source = "git+https://github.com/tonytamwk/wire?rev=abd2bf275ed58d4b8059dff2fea9747d16a919a5#abd2bf275ed58d4b8059dff2fea9747d16a919a5"
 dependencies = [
  "anyhow",
  "libc",
@@ -39,6 +41,7 @@ dependencies = [
 [[package]]
 name = "wire-exchange"
 version = "0.1.0"
+source = "git+https://github.com/tonytamwk/wire?rev=abd2bf275ed58d4b8059dff2fea9747d16a919a5#abd2bf275ed58d4b8059dff2fea9747d16a919a5"
 dependencies = [
  "anyhow",
  "libc",
@@ -49,6 +52,7 @@ dependencies = [
 [[package]]
 name = "wire-matching"
 version = "0.1.0"
+source = "git+https://github.com/tonytamwk/wire?rev=abd2bf275ed58d4b8059dff2fea9747d16a919a5#abd2bf275ed58d4b8059dff2fea9747d16a919a5"
 dependencies = [
  "wire-exchange",
 ]

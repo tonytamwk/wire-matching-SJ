@@ -1,4 +1,4 @@
-//! Mirror of wire-SJ/src/wirematching/Bench.sj. Same workloads, same RNG,
+//! Mirror of wire-matching-SJ/src/wirematching/Bench.sj. Same workloads, same RNG,
 //! same checksum, so the two implementations can be compared line for line.
 use std::hint::black_box;
 use std::time::Instant;

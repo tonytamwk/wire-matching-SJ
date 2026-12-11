@@ -17,8 +17,9 @@ superj build --release >/dev/null
 # Same sources, but clang's inliner budget raised so matchOrder is inlined into
 # the benchmark loops, as Rust's #[inline(always)] does. SuperJ has no inline
 # hint and `linkerFlags` does not reach the IR compile, so a clang wrapper is
-# passed with --clang-path. 1500 is the lowest threshold that inlines it.
-INLINE=${SJ_INLINE_THRESHOLD:-1500}
+# passed with --clang-path. 1500 inlined the slot layout; the per-field
+# arrays make matchOrder larger and need 3000.
+INLINE=${SJ_INLINE_THRESHOLD:-3000}
 printf '#!/bin/sh\nexec clang "$@" -mllvm -inline-threshold=%s\n' "$INLINE" > "$TMP/clang"
 chmod +x "$TMP/clang"
 # superj looks for llvm-link beside --clang-path (to inline the SDK's bitcode)

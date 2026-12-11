@@ -3,10 +3,16 @@ package wirematching;
 /**
  * Single-symbol price-level matching engine, ported from wire-matching/src/lib.rs.
  *
- * Storage is struct-of-slots in flat primitive arrays (no per-order objects):
- *   orders : int[MAX_ORDERS * 4]  -> {price, shares, next, meta}
+ * Storage is flat primitive arrays (no per-order objects):
+ *   orders : one int[MAX_ORDERS] per field, indexed by order id:
+ *            orderPrice, orderShares, orderNext, orderMeta
  *            meta = generation (bits 0..15) | side (bits 16..23) | active (bit 24)
- *            16 bytes per slot, the same size as the Rust OrderSlot.
+ *            Per-field arrays, not one int[4] slot per order, on purpose:
+ *            SuperJ int arithmetic wraps, so `o + FIELD` cannot be folded into
+ *            an address displacement and each field access of a slot needed its
+ *            own 32-bit add and sign extension on the load-to-load chain. Indexed
+ *            by the id itself, each access is one load. Measured with matchOrder
+ *            inlined: pingpong 8.85 -> 7.78 cycles/op, mixed 106.4 -> 98.7.
  *   levels : long[PRICE_SLOTS * 4] per side -> {totalShares, head, orderCount, tail}
  *            32 bytes per level, the same size as the Rust PriceLevel.
  *            A level is active exactly when orderCount != 0 (the Rust `active`
@@ -15,10 +21,9 @@ package wirematching;
  * Prices are non-negative ints; NO_ASK (Integer.MAX_VALUE) stands in for the
  * Rust u32::MAX "no ask" sentinel. SuperJ has no unsigned ints.
  *
- * Constants are spelled as plain or hex literals on purpose: on SuperJ
- * 1.3.11984 a `static final int` initialised with `-1`, `Integer.MAX_VALUE` or
- * `A - 1` becomes a mutable global set in the class initialiser, so every use
- * is a memory load; a literal is emitted as an LLVM constant and folded.
+ * Needs SuperJ 1.3.11995 or later: before it, a `static final int` with a
+ * non-literal initializer (`-1`, `Integer.MAX_VALUE`, `A - 1`) was a mutable
+ * global loaded at every use rather than a constant (#9079).
  *
  * The hot methods carry @NoBoundsCheck, as the Rust uses unchecked pointer
  * access: every index is a price masked to PRICE_SLOTS, an order id from the
@@ -32,21 +37,15 @@ package wirematching;
 public final class MatchingEngine {
     public static final int MAX_ORDERS  = 65536;
     public static final int PRICE_SLOTS = 65536;
-    public static final int NULL_IDX    = 0xFFFFFFFF;
-    public static final int NO_ASK      = 0x7FFFFFFF;
+    public static final int NULL_IDX    = -1;
+    public static final int NO_ASK      = Integer.MAX_VALUE;
 
-    static final int PRICE_MASK = 0xFFFF;
+    static final int PRICE_MASK = PRICE_SLOTS - 1;
 
-    // order slot field offsets
-    static final int O_PRICE  = 0;
-    static final int O_SHARES = 1;
-    static final int O_NEXT   = 2;
-    static final int O_META   = 3;
-
-    static final int GEN_MASK   = 0xFFFF;
+    static final int GEN_MASK   = (1 << 16) - 1;
     static final int SIDE_SHIFT = 16;
-    static final int ACTIVE_BIT = 0x1000000;
-    static final int SIDE_BITS  = 0xFF0000;
+    static final int ACTIVE_BIT = 1 << 24;
+    static final int SIDE_BITS  = 0xFF << SIDE_SHIFT;
 
     // level field offsets
     // total and count are not adjacent on purpose: adjacent, LLVM merged their
@@ -58,7 +57,10 @@ public final class MatchingEngine {
     static final int L_HEAD  = 1;
     static final int L_TAIL  = 3;
 
-    private final int[]  orders;
+    private final int[]  orderPrice;
+    private final int[]  orderShares;
+    private final int[]  orderNext;
+    private final int[]  orderMeta;
     private final long[] bids;
     private final long[] asks;
     private int  freeHead;
@@ -71,11 +73,14 @@ public final class MatchingEngine {
 
     public MatchingEngine(long symbol) {
         this.symbol = symbol;
-        orders = new int[MAX_ORDERS * 4];
+        orderPrice = new int[MAX_ORDERS];
+        orderShares = new int[MAX_ORDERS];
+        orderNext = new int[MAX_ORDERS];
+        orderMeta = new int[MAX_ORDERS];
         bids = new long[PRICE_SLOTS * 4];
         asks = new long[PRICE_SLOTS * 4];
         for (int i = 0; i < MAX_ORDERS; i++) {
-            orders[i * 4 + O_NEXT] = i + 1 < MAX_ORDERS ? i + 1 : NULL_IDX;
+            orderNext[i] = i + 1 < MAX_ORDERS ? i + 1 : NULL_IDX;
         }
         for (int i = 0; i < PRICE_SLOTS; i++) {
             int b = i * 4;
@@ -114,7 +119,6 @@ public final class MatchingEngine {
      */
     @NoBoundsCheck
     public int matchOrder(int price, int shares, int side, long timestampNs, MatchResult out) {
-        int[] ord = orders;
         MarketEvent f = out.fill;
         f.clear();
         out.fillCount = 0;
@@ -131,9 +135,9 @@ public final class MatchingEngine {
             long count = lv[l + L_COUNT];
             int headIdx = (int) lv[l + L_HEAD];
             if (count != 0L && headIdx != NULL_IDX) {
-                int o = headIdx * 4;
-                int orderShares = ord[o + O_SHARES];
-                int fillQty = remaining < orderShares ? remaining : orderShares;
+                int o = headIdx;
+                int restingShares = orderShares[o];
+                int fillQty = remaining < restingShares ? remaining : restingShares;
                 long mn = matchNumber + 1L;
                 matchNumber = mn;
                 f.timestampNs = timestampNs;
@@ -147,17 +151,17 @@ public final class MatchingEngine {
                 out.fillCount = 1;
 
                 remaining -= fillQty;
-                orderShares -= fillQty;
-                ord[o + O_SHARES] = orderShares;
+                restingShares -= fillQty;
+                orderShares[o] = restingShares;
                 lv[l + L_TOTAL] -= fillQty;
-                if (orderShares == 0) {
-                    int next = ord[o + O_NEXT];
+                if (restingShares == 0) {
+                    int next = orderNext[o];
                     lv[l + L_HEAD] = next;
                     if (next == NULL_IDX) lv[l + L_TAIL] = NULL_IDX;
                     lv[l + L_COUNT] = count - 1L;
-                    int meta = ord[o + O_META];
-                    ord[o + O_META] = ((meta + 1) & GEN_MASK) | (meta & SIDE_BITS);
-                    ord[o + O_NEXT] = freeHead;
+                    int meta = orderMeta[o];
+                    orderMeta[o] = ((meta + 1) & GEN_MASK) | (meta & SIDE_BITS);
+                    orderNext[o] = freeHead;
                     freeHead = headIdx;
                     if (count == 1L) {
                         if (buy) advanceBestAsk(); else advanceBestBid();
@@ -169,19 +173,19 @@ public final class MatchingEngine {
 
         int oid = freeHead;
         if (oid == NULL_IDX) return out.fillCount;
-        int o = oid * 4;
-        freeHead = ord[o + O_NEXT];
-        int gen = ord[o + O_META] & GEN_MASK;
-        ord[o + O_PRICE] = price;
-        ord[o + O_SHARES] = remaining;
-        ord[o + O_NEXT] = NULL_IDX;
-        ord[o + O_META] = gen | (side << SIDE_SHIFT) | ACTIVE_BIT;
+        int o = oid;
+        freeHead = orderNext[o];
+        int gen = orderMeta[o] & GEN_MASK;
+        orderPrice[o] = price;
+        orderShares[o] = remaining;
+        orderNext[o] = NULL_IDX;
+        orderMeta[o] = gen | (side << SIDE_SHIFT) | ACTIVE_BIT;
 
         long[] lv = buy ? bids : asks;
         int l = (price & PRICE_MASK) * 4;
         int tail = (int) lv[l + L_TAIL];
         if (tail != NULL_IDX) {
-            ord[tail * 4 + O_NEXT] = oid;
+            orderNext[tail] = oid;
         } else {
             lv[l + L_HEAD] = oid;
         }
@@ -203,23 +207,23 @@ public final class MatchingEngine {
     /** Marks a slot inactive, bumps its generation and pushes it on the free list. */
     @NoBoundsCheck
     private void retire(int oid) {
-        int o = oid * 4;
-        int meta = orders[o + O_META];
+        int o = oid;
+        int meta = orderMeta[o];
         int gen = (meta + 1) & GEN_MASK;
-        orders[o + O_META] = gen | (meta & SIDE_BITS);
-        orders[o + O_NEXT] = freeHead;
+        orderMeta[o] = gen | (meta & SIDE_BITS);
+        orderNext[o] = freeHead;
         freeHead = oid;
     }
 
     @NoBoundsCheck
     public boolean cancelOrder(int orderId, int generation) {
         if (orderId < 0 || orderId >= MAX_ORDERS) return false;
-        int o = orderId * 4;
-        int meta = orders[o + O_META];
+        int o = orderId;
+        int meta = orderMeta[o];
         if ((meta & ACTIVE_BIT) == 0 || (meta & GEN_MASK) != generation) return false;
 
-        int price = orders[o + O_PRICE];
-        int shares = orders[o + O_SHARES];
+        int price = orderPrice[o];
+        int shares = orderShares[o];
         int side = (meta >>> SIDE_SHIFT) & 0xFF;
         int l = (price & PRICE_MASK) * 4;
         long[] levels = side == Side.BUY ? bids : asks;
@@ -242,7 +246,7 @@ public final class MatchingEngine {
     private void removeFromLevel(long[] levels, int l, int target) {
         int head = (int) levels[l + L_HEAD];
         if (head == target) {
-            int next = orders[target * 4 + O_NEXT];
+            int next = orderNext[target];
             levels[l + L_HEAD] = next;
             if (next == NULL_IDX) levels[l + L_TAIL] = NULL_IDX;
             levels[l + L_COUNT] -= 1L;
@@ -250,9 +254,9 @@ public final class MatchingEngine {
         }
         int prev = head;
         while (prev != NULL_IDX) {
-            int next = orders[prev * 4 + O_NEXT];
+            int next = orderNext[prev];
             if (next == target) {
-                orders[prev * 4 + O_NEXT] = orders[target * 4 + O_NEXT];
+                orderNext[prev] = orderNext[target];
                 if (levels[l + L_TAIL] == target) levels[l + L_TAIL] = prev;
                 levels[l + L_COUNT] -= 1L;
                 return;
@@ -308,16 +312,16 @@ public final class MatchingEngine {
 
     public boolean orderActive(int orderId) {
         if (orderId < 0 || orderId >= MAX_ORDERS) return false;
-        return (orders[orderId * 4 + O_META] & ACTIVE_BIT) != 0;
+        return (orderMeta[orderId] & ACTIVE_BIT) != 0;
     }
 
     public int orderGeneration(int orderId) {
         if (orderId < 0 || orderId >= MAX_ORDERS) return 0;
-        return orders[orderId * 4 + O_META] & GEN_MASK;
+        return orderMeta[orderId] & GEN_MASK;
     }
 
     public int orderShares(int orderId) {
         if (orderId < 0 || orderId >= MAX_ORDERS) return 0;
-        return orders[orderId * 4 + O_SHARES];
+        return orderShares[orderId];
     }
 }
