@@ -1,6 +1,6 @@
 # wire-matching (SuperJ port)
 
-A SuperJ port of `wire/wire-matching`: the single-symbol price-level matching
+A SuperJ port of [`wire-matching`](https://github.com/tonytamwk/wire/tree/main/wire-matching): the single-symbol price-level matching
 engine (FIFO order queues per price, free-list order slots with 16-bit ABA
 generations, best bid/ask tracking with rescans), with its tests, plus a
 benchmark harness mirrored in Rust so the two can be compared directly.
@@ -18,6 +18,13 @@ superj build --release                        # -> target/release/wirematching
 bench/run.sh [runs=7] [core=2]                # SuperJ vs Rust, medians
 ```
 
+`bench/run.sh` also needs a Rust toolchain (`cargo`), `perf` (with
+permission to count user-space cycles and instructions), `taskset`
+(util-linux), and `clang` plus `llvm-link` on the `PATH` or under
+`/usr/lib/llvm*/bin`. It finds the SuperJ SDK at `$SJ_HOME/sdk`, defaulting to
+`~/superj/sdk`; set `SJ_HOME` if SuperJ is installed elsewhere.
+`SJ_INLINE_THRESHOLD` overrides the inline threshold (default 3000).
+
 `bench/rust` is a separate cargo crate that depends on the original
 `wire-matching` and `wire-exchange` crates from
 [tonytamwk/wire](https://github.com/tonytamwk/wire), pinned by git revision
@@ -32,7 +39,7 @@ with the `wire` workspace's release profile (fat LTO, one codegen unit) and
 | `MatchingEngine.sj` | `wire-matching/src/lib.rs` |
 | `MatchResult.sj`, `MarketEvent.sj`, `Bbo.sj`, `Side.sj`, `EventKind.sj` | `wire-matching` / `wire-exchange` `order.rs`, `lob.rs` (`Bbo`) |
 | `test/.../MatchingEngineTest.sj` | the 4 behavioural tests in `lib.rs`, plus 3 new ones (mid-queue cancel, best-ask rescan, generation wrap) |
-| `Bench.sj`, `bench/rust/src/main.rs` | new; `pingpong` is the matching workload of `wire-echo/src/bin/v9_benchmark.rs` |
+| `Bench.sj`, `bench/rust/src/main.rs` | new; `pingpong` is the matching workload of [`wire-echo/src/bin/v9_benchmark.rs`](https://github.com/tonytamwk/wire/blob/main/wire-echo/src/bin/v9_benchmark.rs) |
 
 ## Differences from the Rust version
 
@@ -179,11 +186,10 @@ cycles/op).
 4. **Compiler issue found, fixed upstream**: on 1.3.11984 a `static final int`
    initialised with `-1`, `Integer.MAX_VALUE` or `A - 1` compiled to a mutable
    global set in the class initialiser, not an LLVM constant, so every use was
-   a load. The engine worked around it with hex literals. Fixed in 1.3.11995
-   (#9079); the engine now spells its constants naturally (`-1`,
+   a load. The engine worked around it with hex literals. Fixed in 1.3.11995;
+   the engine now spells its constants naturally (`-1`,
    `PRICE_SLOTS - 1`, `1 << 24`), and the hot loop compiles to the same
-   instructions as the hex-literal version. Reproducer and report:
-   `../superj-repro-static-final-fold/`.
+   instructions as the hex-literal version.
 
 ## License
 
